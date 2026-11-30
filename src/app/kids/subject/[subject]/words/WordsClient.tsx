@@ -7,14 +7,17 @@ import { AppShell } from '@/components/layout/AppShell';
 import { ModeTiles } from '@/components/games/ModePicker';
 import WriteGame from '@/components/words/WriteGame';
 import PickGame from '@/components/words/PickGame';
+import TildeGame from '@/components/words/TildeGame';
+import PunctGame from '@/components/words/PunctGame';
 import WordResults from '@/components/words/WordResults';
 import type { WordPlayed } from '@/components/words/WordBits';
 import { useStore } from '@/lib/store';
 import { createClient } from '@/lib/supabase/client';
+import { MAX_PUNCT_WORDS, isParagraphEntry, parseParagraph, paragraphText, sanitizeParagraph, type PunctItem } from '@/lib/wordMarks';
 import { subjectInfo } from '@/lib/subjects';
 import { starsFor } from '@/lib/games';
 import {
-  WORD_GAMES, dateLabel, defaultWordList, filterEntries, isKnown, isMissed, isNew, isWordGame, listProgress, loadWordLists, nextStats,
+  dateLabel, defaultWordList, filterEntries, gamesFor, isKnown, isMissed, isNew, isWordGame, listProgress, loadWordLists, nextStats,
   parseEntry, pickChoices, roundEntries, saveWordStats, wordKey,
   type PickItem, type WordEntry, type WordFilter, type WordGame,
 } from '@/lib/words';
@@ -24,7 +27,13 @@ import type { WordList } from '@/types';
 const MIN_WORDS_TO_SAVE = 5;
 const SIZES = [10, 20];
 
-interface Round { game: WordGame; items: WordEntry[] | PickItem[] }
+interface Round { game: WordGame; items: WordEntry[] | PickItem[] | PunctItem[] }
+
+const PUNCT_SIZES = [3, 5, MAX_PUNCT_WORDS];
+const DIFFICULTY: Record<WordGame, string> = { write: 'dictation', pick: 'spelling', tilde: 'accents', punct: 'punctuation' };
+
+/** Paragraphs already written this visit, so playing the missed words again does not ask for them again */
+const paragraphCache = new Map<string, string>();
 
 /** Spelling practice with the words a grown-up added: pick a list, a game and the words, then play */
 export default function WordsClient() {
@@ -50,6 +59,8 @@ export default function WordsClient() {
   const [round, setRound] = React.useState<Round | null>(null);
   const [played, setPlayed] = React.useState<{ played: WordPlayed[]; bestStreak: number } | null>(null);
   const [roundNo, setRoundNo] = React.useState(0);
+  const [preparing, setPreparing] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(null);
 
   React.useEffect(() => { setAppMode('kid'); }, []);
 
@@ -77,19 +88,65 @@ export default function WordsClient() {
   const stats = list?.stats || {};
   const progress = list ? listProgress(list) : null;
   const counts = { all: entries.length, missed: entries.filter((e) => isMissed(stats, e.w)).length, new: entries.filter((e) => isNew(stats, e.w)).length };
+  const games = gamesFor(wordLang);
+  // A game this list's language does not have falls back to the first one
+  const gameId: WordGame = games.some((g) => g.id === game) ? game : games[0].id;
+  const punct = gameId === 'punct';
+  const sizes = punct ? PUNCT_SIZES : SIZES;
+  const cap = punct ? MAX_PUNCT_WORDS : Infinity;
   const pool = filter === 'choose' ? entries.filter((e) => chosen.includes(wordKey(e.w))) : filterEntries(entries, stats, filter);
-  const roundSize = filter === 'choose' || size == null ? pool.length : Math.min(size, pool.length);
-  const meta = WORD_GAMES.find((g) => g.id === game)!;
+  const roundSize = Math.min(cap, filter === 'choose' || size == null ? pool.length : Math.min(size, pool.length));
+  const meta = games.find((g) => g.id === gameId)!;
 
   const switchList = (id: string) => { setListId(id); setFilter('all'); setChosen([]); };
 
-  const start = (only?: WordEntry[]) => {
-    if (!list) return;
-    const picked = only ? [...only] : roundEntries(pool, stats, filter === 'choose' ? null : size);
+  /** A paragraph for each word: the one the grown-up wrote when the entry is already a paragraph, otherwise written by the AI */
+  const paragraphsFor = async (picked: WordEntry[]): Promise<PunctItem[]> => {
+    const cacheKey = (e: WordEntry) => [wordLang, kid.grade, wordKey(e.w), e.hint || ''].join('|');
+    const texts = picked.map((e) => (isParagraphEntry(e) ? paragraphText(parseParagraph(sanitizeParagraph(e.w))) : paragraphCache.get(cacheKey(e)) ?? null));
+    const missing = picked.map((e, i) => ({ e, i })).filter(({ i }) => texts[i] == null);
+    if (missing.length) {
+      const res = await fetch('/api/generate/paragraphs', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ words: missing.map(({ e }) => ({ w: e.w, hint: e.hint })), grade: kid.grade, lang: wordLang }),
+      });
+      if (!res.ok) throw new Error('paragraphs ' + res.status);
+      const data = (await res.json()) as { texts?: Array<string | null> };
+      missing.forEach(({ e, i }, k) => {
+        const t = data.texts?.[k];
+        if (t) { texts[i] = t; paragraphCache.set(cacheKey(e), t); }
+      });
+    }
+    // A word the AI could not write for is left out of the round
+    return picked.flatMap((e, i): PunctItem[] => (texts[i] ? [{ ...e, text: texts[i]! }] : []));
+  };
+
+  const start = async (only?: WordEntry[]) => {
+    if (!list || preparing) return;
+    const count = filter === 'choose' ? null : punct ? Math.min(size ?? cap, cap) : size;
+    const picked = (only ? [...only] : roundEntries(pool, stats, count)).slice(0, cap);
     if (!picked.length) return;
-    const avoid = new Set(entries.map((e) => wordKey(e.w)));
-    const items = game === 'pick' ? picked.map((e): PickItem => ({ ...e, choices: pickChoices(e.w, wordLang, avoid) })) : picked;
-    setRound({ game, items });
+    let items: Round['items'] = picked;
+    if (gameId === 'pick') {
+      const avoid = new Set(entries.map((e) => wordKey(e.w)));
+      items = picked.map((e): PickItem => ({ ...e, choices: pickChoices(e.w, wordLang, avoid) }));
+    } else if (gameId === 'punct') {
+      setError(null);
+      setPreparing(true);
+      try {
+        items = await paragraphsFor(picked);
+      } catch (e) {
+        console.warn('Could not write the paragraphs:', e);
+        items = [];
+      }
+      setPreparing(false);
+      if (!items.length) {
+        setError(L('We could not write the paragraphs right now. Try again in a moment.', 'No pudimos escribir los párrafos ahora. Inténtalo de nuevo en un momento.'));
+        setPhase('setup');
+        return;
+      }
+    }
+    setRound({ game: gameId, items });
     setPlayed(null);
     setRoundNo((n) => n + 1);
     setPhase('playing');
@@ -110,7 +167,7 @@ export default function WordsClient() {
     supabase.from('kids').update({ stars: (kid.stars || 0) + earned, last_subject: subject }).eq('id', kid.id).then(() => {});
     if (results.length >= MIN_WORDS_TO_SAVE) {
       supabase.from('quiz_results').insert({
-        kid_id: kid.id, subject, topic: list.title, grade: kid.grade, difficulty: round.game === 'write' ? 'dictation' : 'spelling',
+        kid_id: kid.id, subject, topic: list.title, grade: kid.grade, difficulty: DIFFICULTY[round.game],
         total: results.length, correct: right, stars: earned, lang: wordLang,
       }).then(({ error }) => { if (error) console.warn('Could not save word result:', error); });
     }
@@ -189,7 +246,7 @@ export default function WordsClient() {
 
                     <div>
                       {step(1, L('Pick a game', 'Elige un juego'))}
-                      <ModeTiles modes={WORD_GAMES} lang={lang} selected={game} onPick={setGame} />
+                      <ModeTiles modes={games} lang={lang} selected={gameId} onPick={setGame} />
                     </div>
 
                     <div>
@@ -226,20 +283,21 @@ export default function WordsClient() {
                       )}
                     </div>
 
-                    {filter !== 'choose' && pool.length > SIZES[0] && (
+                    {filter !== 'choose' && pool.length > sizes[0] && (
                       <div>
                         {step(3, L('How many?', '¿Cuántas?'))}
                         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                          {SIZES.filter((n) => n < pool.length).map((n) => <button key={n} type="button" style={chip(size === n)} onClick={() => setSize(n)}>{n}</button>)}
-                          <button type="button" style={chip(size == null || size >= pool.length)} onClick={() => setSize(null)}>{L('All', 'Todas')} ({pool.length})</button>
+                          {sizes.filter((n) => n < pool.length).map((n) => <button key={n} type="button" style={chip(size === n || (punct && size != null && size > MAX_PUNCT_WORDS && n === MAX_PUNCT_WORDS))} onClick={() => setSize(n)}>{n}</button>)}
+                          {pool.length <= cap && <button type="button" style={chip(size == null || size >= pool.length)} onClick={() => setSize(null)}>{L('All', 'Todas')} ({pool.length})</button>}
                         </div>
                       </div>
                     )}
 
                     <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
-                      <Btn kind="primary" icon={<span aria-hidden style={{ fontSize: 18, lineHeight: 1 }}>{meta.emoji}</span>} className="qk-full-sm" disabled={!pool.length} onClick={() => start()} style={{ fontSize: 17, padding: '14px 26px' }}>
-                        {L(`Play: ${meta.en.title}`, `Jugar: ${meta.es.title}`)}{pool.length ? ` (${roundSize})` : ''}
+                      <Btn kind="primary" icon={<span aria-hidden style={{ fontSize: 18, lineHeight: 1 }}>{meta.emoji}</span>} className="qk-full-sm" disabled={!pool.length || preparing} onClick={() => void start()} style={{ fontSize: 17, padding: '14px 26px' }}>
+                        {preparing ? L('Writing paragraphs…', 'Escribiendo los párrafos…') : <>{L(`Play: ${meta.en.title}`, `Jugar: ${meta.es.title}`)}{pool.length ? ` (${roundSize})` : ''}</>}
                       </Btn>
+                      {error && <span role="alert" style={{ fontSize: 14, color: 'var(--coral)', fontWeight: 700 }}>{error}</span>}
                     </div>
                   </>
                 )}
@@ -249,17 +307,18 @@ export default function WordsClient() {
 
           {phase === 'playing' && round && list && (
             <div style={{ marginTop: 18 }}>
-              {round.game === 'write'
-                ? <WriteGame key={roundNo} items={round.items} lang={lang} wordLang={wordLang} minimal={minimal} label={list.title} onFinish={finish} />
-                : <PickGame key={roundNo} items={round.items as PickItem[]} lang={lang} wordLang={wordLang} minimal={minimal} label={list.title} onFinish={finish} />}
+              {round.game === 'write' && <WriteGame key={roundNo} items={round.items} lang={lang} wordLang={wordLang} minimal={minimal} label={list.title} onFinish={finish} />}
+              {round.game === 'pick' && <PickGame key={roundNo} items={round.items as PickItem[]} lang={lang} wordLang={wordLang} minimal={minimal} label={list.title} onFinish={finish} />}
+              {round.game === 'tilde' && <TildeGame key={roundNo} items={round.items} lang={lang} wordLang={wordLang} minimal={minimal} label={list.title} onFinish={finish} />}
+              {round.game === 'punct' && <PunctGame key={roundNo} items={round.items as PunctItem[]} lang={lang} wordLang={wordLang} minimal={minimal} label={list.title} onFinish={finish} />}
             </div>
           )}
 
           {phase === 'done' && round && played && (
             <div style={{ marginTop: 18 }}>
               <WordResults game={round.game} played={played.played} bestStreak={played.bestStreak} minimal={minimal} lang={lang}
-                onMissed={() => start(played.played.filter((p) => !p.ok).map((p) => ({ w: p.item.w, hint: p.item.hint })))}
-                onAgain={() => start()} onOther={() => setPhase('setup')} onBack={() => router.push(backTo)} />
+                onMissed={() => void start(played.played.filter((p) => !p.ok).map((p) => ({ w: p.item.w, hint: p.item.hint })))}
+                onAgain={() => void start()} onOther={() => setPhase('setup')} onBack={() => router.push(backTo)} />
             </div>
           )}
         </div>

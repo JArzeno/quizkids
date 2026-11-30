@@ -793,3 +793,48 @@ Return ONLY valid JSON: { "ok": true, "scene": "..." }` }],
     throw err;
   }
 }
+
+/**
+ * One short paragraph for each spelling word, for the "put back the punctuation" exercise (language olympiad). Every
+ * paragraph uses its word exactly as spelled and shows the marks the exercise teaches. Returns one text per word,
+ * null where the model gave nothing usable.
+ */
+export async function generateParagraphs(words: Array<{ w: string; hint?: string }>, grade: string, lang: string): Promise<Array<string | null>> {
+  const openai = getClient();
+  const gradeDesc = gradeContext(grade);
+  const list = words.map((x, i) => `${i}. "${x.w}"${x.hint ? ` (meaning: ${x.hint})` : ''}`).join('\n');
+
+  const prompt = `Write one short paragraph text for each of these spelling words (or sentences). A student will get the text with all accents, capital letters and punctuation removed and must put them back, so the text must be written perfectly.
+The student is at: ${gradeDesc}
+
+${languageRule(lang)}
+
+Words:
+${list}
+
+Rules for EVERY text:
+- It uses the word (or sentence) EXACTLY as written above, same letters and accents, once or twice, in a natural way. If a meaning is given, use that meaning.
+- Two paragraphs separated by one line break ("\\n"), 4 to 6 sentences in total, 40 to 80 words. Several sentences in the same paragraph (period and continue) and a new paragraph that starts on a new line.
+- It includes: at least one comma, at least one question written with ¿ and ?, at least one exclamation written with ¡ and !, words that need an accent, and capital letters at the start of every sentence plus at least one proper name (a person or a place).
+- The ONLY punctuation allowed is: , . ! ? ¡ ¿  (no colons, semicolons, dashes, quotes, parentheses, ellipsis or hyphens).
+- A word is either all lowercase, or starts with one capital. No all-caps words, no acronyms, no numbers.
+- Vocabulary and sentence length fit the grade level. Each text is about something different and is fun or interesting for a kid.
+
+Return ONLY valid JSON: { "items": [ { "i": 0, "text": "First paragraph.\\nSecond paragraph." } ] } with one item per word, "i" being the number above.`;
+
+  const response = await openai.chat.completions.create({
+    model: 'gpt-4o-mini',
+    messages: [{ role: 'user', content: prompt }],
+    response_format: { type: 'json_object' },
+    temperature: 0.8,
+    max_tokens: 3500,
+  });
+  const content = response.choices[0].message.content;
+  if (!content) throw new Error('No content from OpenAI');
+  const parsed = JSON.parse(content) as { items?: Array<{ i?: unknown; text?: unknown }> };
+  const out: Array<string | null> = words.map(() => null);
+  (parsed.items || []).forEach((it) => {
+    if (typeof it.i === 'number' && it.i >= 0 && it.i < words.length && typeof it.text === 'string') out[it.i] = it.text;
+  });
+  return out;
+}
