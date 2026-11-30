@@ -4,14 +4,17 @@ import { shuffle } from '@/lib/games';
 import { daysUntil } from '@/lib/tests';
 import { isContentLang } from '@/lib/languages';
 import type { WordList, WordStat } from '@/types';
+export { MAX_PUNCT_WORDS } from '@/lib/wordMarks';
 
 /**
  * Word lists: words (or sentences) a grown-up adds so the kid can practice spelling them, e.g. for a dictation or a
- * spelling olympiad. Two games: "write" (hear it, type it) and "pick" (choose the one spelled right). Everything is
- * checked here, no AI: the wrong spellings come from the usual spelling mix-ups of the language (b/v, h, accents…).
+ * spelling olympiad. Four games: "write" (hear it, type it), "pick" (choose the one spelled right), "tilde" (add the
+ * accent and choose s/c/z) and "punct" (a paragraph that uses the word comes without punctuation, accents or capitals).
+ * Everything is checked here; only the paragraphs of "punct" are written by the AI. The wrong spellings of "pick" come
+ * from the usual spelling mix-ups of the language (b/v, h, accents…).
  */
 
-export type WordGame = 'write' | 'pick';
+export type WordGame = 'write' | 'pick' | 'tilde' | 'punct';
 
 export const MAX_WORDS = 300;
 /** Long enough for a short paragraph (the olympiad's last stage) */
@@ -30,7 +33,16 @@ export const WORD_GAMES: WordGameMeta[] = [
   { id: 'pick', emoji: '🔍', tone: 'sky', en: { title: 'Which one is right?', sub: 'Pick the one spelled right' }, es: { title: '¿Cuál está bien escrita?', sub: 'Elige la que está bien escrita' } },
 ];
 
-export const isWordGame = (v: unknown): v is WordGame => v === 'write' || v === 'pick';
+WORD_GAMES.push(
+  { id: 'tilde', emoji: '´', tone: 'honey', en: { title: 'Accents and S, C, Z', sub: 'Add the accent, pick s, c or z' }, es: { title: 'Tildes y S, C, Z', sub: 'Pon la tilde y elige s, c o z' } },
+  { id: 'punct', emoji: '¿!', tone: 'coral', en: { title: 'Fix the paragraph', sub: 'Add the accents, capitals and punctuation' }, es: { title: 'Completa el párrafo', sub: 'Pon tildes, mayúsculas y signos' } },
+);
+
+export const isWordGame = (v: unknown): v is WordGame => v === 'write' || v === 'pick' || v === 'tilde' || v === 'punct';
+
+/** The accent, s/c/z and punctuation games are Spanish spelling: other languages get the first two */
+export const gamesFor = (lang: string): WordGameMeta[] => (lang === 'es' ? WORD_GAMES : WORD_GAMES.filter((g) => g.id === 'write' || g.id === 'pick'));
+
 
 // ---- entries ---------------------------------------------------------------------------------------------------
 

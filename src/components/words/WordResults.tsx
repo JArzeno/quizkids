@@ -62,14 +62,14 @@ export default function WordResults({ game, played, bestStreak, minimal, lang, o
           <h2 className="qk-h2" style={{ margin: 0 }}>{L('Words to go over', 'Palabras para repasar')}</h2>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(220px, 100%), 1fr))', gap: 10 }}>
             {missed.map((p, i) => {
-              const diff = game === 'write' && p.answer ? spellDiff(p.item.w, p.answer) : null;
+              const diff = (game === 'write' || game === 'tilde') && p.answer ? spellDiff(p.item.w, p.answer) : null;
               return (
                 <div key={i} className="qk-card" style={{ padding: 14, display: 'grid', gap: 6 }}>
                   <div style={{ fontFamily: 'var(--font-display)', fontWeight: 700, fontSize: 20, color: 'var(--primary-d)', overflowWrap: 'anywhere' }}>✓ {p.item.w}</div>
                   {p.answer && (
                     <div style={{ fontSize: 14, color: 'var(--ink-3)' }}>
-                      {game === 'write' ? L('You wrote', 'Escribiste') : L('You picked', 'Elegiste')}:{' '}
-                      {diff ? <DiffLine tokens={diff.got} sep={diff.sep} tone="wrong" /> : <span style={{ color: '#B23A22', textDecoration: 'line-through' }}>{p.answer}</span>}
+                      {game === 'punct' ? L('Mistakes', 'Errores') : game === 'pick' ? L('You picked', 'Elegiste') : L('You wrote', 'Escribiste')}:{' '}
+                      {diff ? <DiffLine tokens={diff.got} sep={diff.sep} tone="wrong" /> : <span style={{ color: '#B23A22', textDecoration: game === 'punct' ? undefined : 'line-through' }}>{p.answer}</span>}
                     </div>
                   )}
                 </div>
