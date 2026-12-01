@@ -3,7 +3,7 @@ import type { Kid, KidSubject, KidTest, KidTopic, PracticeStats, StudyParams } f
 import type { ContentLang } from '@/lib/languages';
 
 /** Most topics one test can cover (keeps the quiz and guide a sensible size) */
-export const MAX_TEST_TOPICS = 8;
+export const MAX_TEST_TOPICS = 10;
 
 const norm = (s: string) => s.trim().toLowerCase();
 
